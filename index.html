@@ -999,9 +999,11 @@ impostazioni(){
   Serve un "ID client OAuth" Google (configurazione una tantum: vedi la guida LEGGIMI).</p>
   <div class="f"><label>ID client OAuth Google</label><input id="cidInput" value="${esc(cid)}" placeholder="123456789-abc...apps.googleusercontent.com"></div>
   <div class="toolbar" style="margin-top:10px">
-    <button class="btn" onclick="localStorage.setItem('sl_clientId', $('#cidInput').value.trim()); tokenClient=null; toast('ID client salvato'); render()">Salva ID</button>
+    <button class="btn" onclick="salvaClientId($('#cidInput').value)">Salva ID</button>
     <button class="btn primary" onclick="syncNow(true)" ${cid ? '' : 'disabled'}>${driveToken() ? 'Sincronizza ora' : 'Collega Google Drive'}</button>
     ${driveToken() ? '<button class="btn" onclick="disconnettiDrive()">Scollega</button>' : ''}</div>
+  ${driveErr ? `<div role="alert" style="margin-top:12px;padding:10px 12px;border-left:4px solid var(--bad);background:#f7f6f1;border-radius:6px">${esc(driveErr)}</div>` : ''}
+  <p class="hint">Origine JavaScript da autorizzare nella console Google: <b style="user-select:all">${esc(location.origin)}</b></p>
   <h3>Dove sono salvati i dati</h3>
   <p class="hint">Per lavorare in più persone scegli il <b>Drive condiviso dello studio</b> (Google Workspace): accede solo chi ne è membro. Tutti i colleghi devono scegliere lo stesso.</p>
   <div class="toolbar">
@@ -1432,7 +1434,7 @@ function mostraRevisione(r){
 const DATA_PREFIX = 'studio-legale-dati';
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const SAD = 'supportsAllDrives=true';
-let tokenClient = null, token = null, tokenExp = 0, pushTimer = null, syncing = false, drivesList = null;
+let driveErr = '', tokenClient = null, token = null, tokenExp = 0, pushTimer = null, syncing = false, drivesList = null;
 const driveToken = () => token && Date.now() < tokenExp ? token : null;
 const isDirty = () => db.updatedAt > +(localStorage.getItem('sl_syncedAt') || 0);
 function deviceId(){ let d = localStorage.getItem('sl_deviceId'); if (!d){ d = uid(); localStorage.setItem('sl_deviceId', d); } return d; }
@@ -1461,7 +1463,7 @@ function getToken(){
     if (!cid){ reject(new Error('noclient')); return; }
     if (!window.google?.accounts?.oauth2){ reject(new Error('nogsi')); return; }
     if (!tokenClient) tokenClient = google.accounts.oauth2.initTokenClient({client_id: cid, scope: SCOPE, callback: () => {}});
-    tokenClient.callback = r => { if (r.error){ reject(r); return; } token = r.access_token; tokenExp = Date.now() + (r.expires_in - 120) * 1000; localStorage.setItem('sl_driveOn2', '1'); resolve(token); };
+    tokenClient.callback = r => { if (r.error){ reject(r); return; } if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE)){ localStorage.removeItem('sl_driveOn2'); reject(new Error('noscope')); return; } token = r.access_token; tokenExp = Date.now() + (r.expires_in - 120) * 1000; localStorage.setItem('sl_driveOn2', '1'); resolve(token); };
     tokenClient.error_callback = e => reject(e);
     tokenClient.requestAccessToken({prompt: localStorage.getItem('sl_driveOn2') ? '' : 'consent'});
   });
@@ -1469,8 +1471,28 @@ function getToken(){
 async function gfetch(url, opts = {}){
   const r = await fetch(url, Object.assign({}, opts, {headers: Object.assign({Authorization: 'Bearer ' + token}, opts.headers || {})}));
   if (r.status === 401){ token = null; throw new Error('auth'); }
-  if (!r.ok) throw new Error('Drive ' + r.status + ': ' + (await r.text()).slice(0, 200));
+  if (!r.ok) throw new Error('Drive ' + r.status + ': ' + (await r.text()).slice(0, 600));
   return r;
+}
+// --- errori di collegamento spiegati, mostrati in Impostazioni finché non si risolvono
+function segnalaDrive(msg){ driveErr = msg; if (location.hash !== '#impostazioni') location.hash = '#impostazioni'; render(); }
+function salvaClientId(v){
+  v = v.replace(/\s/g, '');
+  if (v && !/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(v)){
+    alert(/^GOCSPX/i.test(v) ? 'Questo è il "client secret", non l\'ID client. Non usarlo: copia l\'altro codice, quello che finisce con .apps.googleusercontent.com'
+      : 'Questo non sembra un ID client. Deve iniziare con dei numeri e finire con .apps.googleusercontent.com');
+    return;
+  }
+  localStorage.setItem('sl_clientId', v); tokenClient = null; driveErr = ''; toast(v ? 'ID client salvato' : 'ID client rimosso'); render();
+}
+function spiegaAccesso(e){
+  const t = e.type || e.error || e.message;
+  if (t === 'nogsi') return 'Il componente di accesso Google non si è caricato. Controlla la connessione, disattiva eventuali blocchi della pubblicità per questa pagina e ricaricala.';
+  if (t === 'popup_failed_to_open') return 'Il browser ha bloccato la finestra di Google. Consenti i popup per questo sito (icona nella barra degli indirizzi), poi premi di nuovo "Collega Google Drive".';
+  if (t === 'popup_closed') return 'La finestra di Google è stata chiusa prima di completare l\'accesso. Se mostrava "redirect_uri_mismatch" o "origin_mismatch", l\'origine indicata qui sotto non è autorizzata nella console. Se mostrava "access_denied", aggiungi il tuo indirizzo tra gli utenti di test. Se mostrava "invalid_client", l\'ID client è sbagliato.';
+  if (t === 'access_denied') return 'Il permesso non è stato concesso. Riprova e premi "Continua" fino alla fine.';
+  if (t === 'noscope') return 'Manca il permesso per Google Drive. Riprova e, nella finestra di Google, spunta la casella relativa a Google Drive.';
+  return 'Accesso a Google non riuscito (' + t + ').';
 }
 async function caricaUtente(){
   try {
@@ -1589,7 +1611,7 @@ async function syncNow(interactive){
   if (!driveToken()){
     if (!interactive){ updateSyncBadge(); return false; }
     try { await getToken(); }
-    catch(e){ updateSyncBadge(); if (e.message === 'nogsi') alert('Impossibile caricare il servizio di accesso Google. Controlla la connessione e che l\'app sia aperta da un indirizzo https.'); else if (e.type !== 'popup_closed') toast('Accesso a Google non riuscito'); return false; }
+    catch(e){ console.error(e); updateSyncBadge(); segnalaDrive(spiegaAccesso(e)); return false; }
     if (syncing || locked) return false;
   }
   syncing = true; updateSyncBadge();
@@ -1627,7 +1649,7 @@ async function syncNow(interactive){
       for (const id of inChiaro) await cestina(id);
       if (inChiaro.length) persist();
       localStorage.setItem('sl_lastSync', String(Date.now()));
-      ok = true;
+      ok = true; driveErr = '';
       if (estranei) toast(`${estranei} file di dati non leggibili: sono cifrati con un'altra chiave`);
       else if (falliti) toast(`${falliti} documenti non ancora cifrati su Drive: riproverò`);
       else if (merged) toast(`Aggiornate ${merged} schede dagli altri dispositivi`);
@@ -1635,7 +1657,8 @@ async function syncNow(interactive){
   } catch(e){
     console.error(e);
     if (e.message === 'auth'){ if (interactive) toast('Sessione Google scaduta: tocca di nuovo per collegare'); }
-    else toast('Errore di sincronizzazione: ' + e.message);
+    else if (/accessNotConfigured|SERVICE_DISABLED|has not been used/i.test(e.message)) segnalaDrive('L\'accesso è riuscito, ma Google Drive API non è abilitata nel progetto. Abilitala nella console Google, aspetta qualche minuto e riprova.');
+    else { toast('Errore di sincronizzazione: ' + e.message.slice(0, 120)); if (interactive) driveErr = 'Errore di sincronizzazione: ' + e.message; }
   } finally {
     syncing = false; updateSyncBadge(); render();
     if (ok && isDirty() && driveToken()) markDirty(); // modifiche fatte durante la sincronizzazione

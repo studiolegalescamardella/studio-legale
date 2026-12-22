@@ -1,5 +1,5 @@
 // Service worker: permette di aprire l'app e leggere i documenti anche senza connessione.
-const CACHE = 'studio-legale-v5';
+const CACHE = 'studio-legale-v6';
 const LIB_CACHE = 'studio-legale-lib-v1'; // da aumentare solo se cambiano i file della cartella lib
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
 const LIB = ['pdf.min.js', 'pdf.worker.min.js', 'mammoth.browser.min.js', 'tesseract.min.js', 'worker.min.js', 'tesseract-core-simd-lstm.wasm.js', 'ita.traineddata.gz'].map(f => './lib/' + f);
